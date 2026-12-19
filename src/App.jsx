@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   Shield,
   ShieldCheck,
@@ -11,7 +11,9 @@ import {
   ClipboardPaste,
   Copy,
   Check,
-  EyeOff
+  EyeOff,
+  Volume2,
+  Square
 } from "lucide-react";
 import { analyzeMessage } from "./utils/analyzer";
 
@@ -34,6 +36,8 @@ const UI_TEXT = {
     lowRisk: "Low Risk — No Major Red Flags",
     summaryCopied: "Copied!",
     copySummary: "Copy Report",
+    listenBtn: "Listen",
+    stopBtn: "Stop",
     reasonsTitle: "Why This Looks Risky",
     reasonsSafeTitle: "Why This Looks Safe",
     urlsTitle: "Links Inspected Safely (Not Opened)",
@@ -69,6 +73,8 @@ const UI_TEXT = {
     lowRisk: "कमी धोका — मोठे धोकादायक संकेत नाहीत",
     summaryCopied: "कॉपी केले!",
     copySummary: "रिपोर्ट कॉपी करा",
+    listenBtn: "ऐका",
+    stopBtn: "थांबवा",
     reasonsTitle: "हा मेसेज संशयास्पद का वाटतो",
     reasonsSafeTitle: "हा मेसेज सुरक्षित का वाटतो",
     urlsTitle: "तपासलेल्या लिंक (उघडल्या नाहीत)",
@@ -104,6 +110,8 @@ const UI_TEXT = {
     lowRisk: "कम जोखिम — कोई बड़ा संकेत नहीं",
     summaryCopied: "कॉपी हो गया!",
     copySummary: "रिपोर्ट कॉपी करें",
+    listenBtn: "सुनें",
+    stopBtn: "रोकें",
     reasonsTitle: "यह संदिग्ध क्यों लग रहा है",
     reasonsSafeTitle: "यह सुरक्षित क्यों लग रहा है",
     urlsTitle: "जांचे गए लिंक (खोले नहीं गए)",
@@ -122,6 +130,16 @@ const UI_TEXT = {
     footerNote: "100% लोकल ऑन-डिवाइस जांच • कोई डेटा अपलोड नहीं • गोपनीयता सुरक्षित"
   }
 };
+
+// Auto-detect English, Marathi, or Hindi based on script and common words
+function detectLanguage(text) {
+  const hasDevanagari = /[\u0900-\u097F]/.test(text);
+  if (!hasDevanagari) return "en";
+
+  const marathiMarkers = ["आहे", "नाही", "तुमचा", "तुमची", "कर्ज", "आणि", "शिवाय", "भरा", "तातडीचे", "पाहिजे", "पाठवा", "ॲप", "ळ"];
+  const isMarathi = marathiMarkers.some((word) => text.includes(word));
+  return isMarathi ? "mr" : "hi";
+}
 
 function HighlightedMessage({ text, phrases, level }) {
   if (!phrases || phrases.length === 0) {
@@ -157,16 +175,37 @@ export default function App() {
   const [input, setInput] = useState("");
   const [result, setResult] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [isSpeaking, setIsSpeaking] = useState(false);
 
   const t = UI_TEXT[lang];
 
-  const handleAnalyze = (customText = input, customLang = lang) => {
+  // Stop speech when leaving page or switching language
+  useEffect(() => {
+    return () => {
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
+
+  const stopSpeech = () => {
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setIsSpeaking(false);
+  };
+
+  const handleAnalyze = (customText = input, autoDetect = true) => {
     if (!customText.trim()) return;
-    const res = analyzeMessage(customText, customLang);
+    stopSpeech();
+    const targetLang = autoDetect ? detectLanguage(customText) : lang;
+    setLang(targetLang);
+    const res = analyzeMessage(customText, targetLang);
     setResult(res);
   };
 
   const handleLangChange = (newLang) => {
+    stopSpeech();
     setLang(newLang);
     if (input.trim() && result) {
       setResult(analyzeMessage(input, newLang));
@@ -176,16 +215,55 @@ export default function App() {
   const handlePaste = async () => {
     try {
       const text = await navigator.clipboard.readText();
-      if (text) setInput(text);
+      if (text) {
+        setInput(text);
+        const detected = detectLanguage(text);
+        setLang(detected);
+      }
     } catch {
       // Clipboard access denied
     }
   };
 
   const handleClear = () => {
+    stopSpeech();
     setInput("");
     setResult(null);
     setCopied(false);
+  };
+
+  const handleSpeak = () => {
+    if (!result || !("speechSynthesis" in window)) return;
+
+    if (isSpeaking) {
+      stopSpeech();
+      return;
+    }
+
+    const verdict =
+      result.level === "high"
+        ? t.highRisk
+        : result.level === "medium"
+        ? t.mediumRisk
+        : t.lowRisk;
+
+    const reasonsText =
+      result.triggeredReasons.length > 0
+        ? result.triggeredReasons.map((r) => r.text).join(". ")
+        : t.noFlags;
+
+    const fullSpeech = `${verdict}. ${t.scoreLabel}: ${result.score}. ${reasonsText}`;
+
+    const utterance = new SpeechSynthesisUtterance(fullSpeech);
+    utterance.lang = lang === "mr" ? "mr-IN" : lang === "hi" ? "hi-IN" : "en-IN";
+    utterance.rate = 0.95;
+
+    utterance.onend = () => setIsSpeaking(false);
+    utterance.onerror = () => setIsSpeaking(false);
+
+    window.speechSynthesis.cancel();
+    setIsSpeaking(true);
+    window.speechSynthesis.speak(utterance);
   };
 
   const handleCopySummary = async () => {
@@ -312,7 +390,7 @@ export default function App() {
 
           <div className="flex flex-col sm:flex-row gap-2.5">
             <button
-              onClick={() => handleAnalyze()}
+              onClick={() => handleAnalyze(input, true)}
               disabled={!input.trim()}
               className="w-full sm:w-auto inline-flex items-center justify-center gap-2 bg-[#2563EB] hover:bg-blue-700 disabled:bg-blue-300 text-white text-sm font-semibold py-2.5 px-5 rounded-lg transition cursor-pointer disabled:cursor-not-allowed"
             >
@@ -332,7 +410,7 @@ export default function App() {
         {/* Results */}
         {result && (
           <section className="space-y-5">
-            {/* Highlighted Message Preview (shown when phrases are flagged) */}
+            {/* Highlighted Message Preview */}
             {result.matchedPhrases.length > 0 && (
               <div className="bg-white rounded-xl border border-[#E2E8F0] shadow-sm p-4 sm:p-5 space-y-2">
                 <div className="text-xs font-semibold text-slate-500 uppercase tracking-wide">
@@ -383,13 +461,33 @@ export default function App() {
                     />
                   </div>
                 </div>
-                <button
-                  onClick={handleCopySummary}
-                  className="inline-flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-[#E2E8F0] text-xs font-semibold px-3.5 py-2 rounded-lg shadow-xs transition cursor-pointer shrink-0"
-                >
-                  {copied ? <Check className="w-3.5 h-3.5 text-[#16A34A]" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copied ? t.summaryCopied : t.copySummary}
-                </button>
+
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={handleSpeak}
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-[#E2E8F0] text-xs font-semibold px-3 py-2 rounded-lg shadow-xs transition cursor-pointer"
+                  >
+                    {isSpeaking ? (
+                      <>
+                        <Square className="w-3.5 h-3.5 text-red-600 fill-red-600" />
+                        {t.stopBtn}
+                      </>
+                    ) : (
+                      <>
+                        <Volume2 className="w-3.5 h-3.5 text-[#2563EB]" />
+                        {t.listenBtn}
+                      </>
+                    )}
+                  </button>
+
+                  <button
+                    onClick={handleCopySummary}
+                    className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-[#E2E8F0] text-xs font-semibold px-3 py-2 rounded-lg shadow-xs transition cursor-pointer"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5 text-[#16A34A]" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copied ? t.summaryCopied : t.copySummary}
+                  </button>
+                </div>
               </div>
             </div>
 
